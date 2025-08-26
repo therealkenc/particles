@@ -1,0 +1,24 @@
+{
+  "name": "particles",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@tweakpane/core": "^2.0.5",
+    "@types/three": "^0.179.0",
+    "typescript": "~5.8.3",
+    "vite": "^7.1.2"
+  },
+  "dependencies": {
+    "OrbitControls.js": "link:three/examples/jsm/controls/OrbitControls.js",
+    "RGBELoader.js": "link:three/examples/jsm/loaders/RGBELoader.js",
+    "cannon-es": "^0.20.0",
+    "three": "^0.179.1",
+    "tweakpane": "^4.0.5"
+  }
+}
