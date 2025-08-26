@@ -55,8 +55,8 @@ groundMesh.receiveShadow = true;
 scene.add(groundMesh);
 
 // Box walls
-const boxSize = 10;
-const wallThickness = 0.5;
+const boxSize = 15;
+const wallThickness = 1.0;
 
 // Create walls (5 sides + top rim segments around a central hole)
 const boxOffset = boxSize / 8; // Lift box off ground plane
@@ -290,7 +290,7 @@ function isEscapedPosition(pos: CANNON.Vec3, radius: number): boolean {
 
 // Current spawn radius from UI (% of box diameter)
 function currentSpawnRadius(): number {
-  const pct = THREE.MathUtils.clamp(params.sphereDiameterPercent, 1, 5);
+  const pct = THREE.MathUtils.clamp(params.sphereDiameterPercent, 1, 10);
   const diameter = (pct / 100) * boxSize;
   return diameter / 2;
 }
@@ -509,7 +509,7 @@ function renderLoop() {
 
 // Control parameters
 const params = {
-  ballCount: 5,
+  ballCount: 1000,
   holePercent: 33, // 0..100 for UI, mapped to 0..1 fraction
   wallOpacity: 0.75, // 0..1
   sphereDiameterPercent: 2, // 1..5 % of box size
@@ -570,7 +570,7 @@ pane.addBinding(params, 'wallOpacity', {
 
 pane.addBinding(params, 'sphereDiameterPercent', {
   min: 1,
-  max: 5,
+  max: 10,
   step: 0.1,
   label: 'Sphere Diameter %',
 });
