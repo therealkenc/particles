@@ -56,11 +56,13 @@ scene.add(groundMesh);
 
 // Box walls
 const boxSize = 10;
-const sphereRadius = 0.15;
 const wallThickness = 0.5;
 
 // Create walls (5 sides + top rim segments around a central hole)
 const boxOffset = boxSize / 8; // Lift box off ground plane
+// Culling radius (distance from box center) beyond which escaped spheres are removed
+const cullRadius = boxSize * 10; // tweakable; 10x box width
+const cullRadius2 = cullRadius * cullRadius;
 
 // Track walls so we can rebuild/update
 let walls: { body: CANNON.Body; mesh: THREE.Mesh }[] = [];
@@ -141,39 +143,47 @@ function updateWallsOpacity(opacity: number) {
 }
 
 // Spheres
-let spheres: { body: CANNON.Body; mesh: THREE.Mesh }[] = [];
+let spheres: { body: CANNON.Body; mesh: THREE.Mesh; radius: number }[] = [];
+// Track bodies that have escaped so we only replace once per sphere
+const escapedBodies = new Set<number>();
+
+// Compute mass for a given radius, relative to the default sphere diameter of 2% of box size.
+// Baseline: diameter = 2% of boxSize => radius = 1% of boxSize has mass = 1.0
+function massForRadius(radius: number): number {
+  const referenceRadius = boxSize * 0.01; // 1% of box size (since 2% diameter => 1% radius)
+  const ratio = radius / referenceRadius;
+  return Math.pow(ratio, 3);
+}
 
 
 // Function to check if a position overlaps with existing spheres (Pauli exclusion)
-function isPositionValid(newPos: CANNON.Vec3, minDistance: number = sphereRadius * 2.5): boolean {
+function isPositionValid(newPos: CANNON.Vec3, newRadius: number): boolean {
+  const buffer = 1.1; // small safety margin to avoid initial overlap due to solver
   for (const sphere of spheres) {
     const distance = sphere.body.position.distanceTo(newPos);
-    if (distance < minDistance) {
-      return false; // Too close to existing sphere
-    }
+    const minDist = (newRadius + sphere.radius) * buffer;
+    if (distance < minDist) return false;
   }
   return true;
 }
 
 // Function to generate a non-overlapping position
-function generateValidPosition(): CANNON.Vec3 {
-  const maxAttempts = 50;
-  const bounds = boxSize / 2 - sphereRadius - 1; // Stay away from walls
+function generateValidPosition(desiredRadius: number, maxAttempts: number = 5): CANNON.Vec3 | null {
+  const bounds = boxSize / 2 - desiredRadius - 1; // Stay away from walls
   
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const pos = new CANNON.Vec3(
       (Math.random() - 0.5) * bounds * 2,
-      boxOffset + sphereRadius + Math.random() * (boxSize - sphereRadius * 2),
+  boxOffset + desiredRadius + Math.random() * (boxSize - desiredRadius * 2),
       (Math.random() - 0.5) * bounds * 2
     );
     
-    if (isPositionValid(pos)) {
+  if (isPositionValid(pos, desiredRadius)) {
       return pos;
     }
   }
-  
-  // Fallback: if we can't find a valid position, stack vertically
-  return new CANNON.Vec3(0, boxOffset + sphereRadius + spheres.length * (sphereRadius * 2.5), 0);
+  // Give up after limited attempts
+  return null;
 }
 
 // Function to clear existing spheres
@@ -193,8 +203,9 @@ function createSpheres(count: number = 5) {
   
   for (let i = 0; i < count; i++) {
     // Physics sphere
-    const sphereShape = new CANNON.Sphere(sphereRadius);
-    const sphereBody = new CANNON.Body({ mass: 1 });
+  const radius = currentSpawnRadius();
+  const sphereShape = new CANNON.Sphere(radius);
+  const sphereBody = new CANNON.Body({ mass: massForRadius(radius) });
     sphereBody.addShape(sphereShape);
     
     // Remove all damping for energy conservation
@@ -202,19 +213,24 @@ function createSpheres(count: number = 5) {
     sphereBody.angularDamping = 0.0; // No angular damping
     
     // Generate non-overlapping position
-    const validPosition = generateValidPosition();
+  const validPosition = generateValidPosition(radius);
+    if (!validPosition) {
+      // Skip if we couldn't find room
+      continue;
+    }
     sphereBody.position.copy(validPosition);
     
-    // Give them some initial velocity
+    // Give them some initial velocity scaled by slider (new spheres only)
+    const v = params.velocityMultiplier;
     sphereBody.velocity.set(
-      (Math.random() - 0.5) * 10,
-      Math.random() * 5,
-      (Math.random() - 0.5) * 10
+      (Math.random() - 0.5) * v,  // x in [-v/2, v/2]
+      Math.random() * (v * 0.5),  // y in [0, v/2]
+      (Math.random() - 0.5) * v   // z in [-v/2, v/2]
     );
     world.addBody(sphereBody);
 
     // Visual sphere
-    const sphereGeometry = new THREE.SphereGeometry(sphereRadius, 16, 16);
+  const sphereGeometry = new THREE.SphereGeometry(radius, 16, 16);
     const sphereMaterial = new THREE.MeshLambertMaterial({ 
       color: new THREE.Color().setHSL(Math.random(), 0.7, 0.6) 
     });
@@ -222,8 +238,61 @@ function createSpheres(count: number = 5) {
     sphereMesh.castShadow = true;
     scene.add(sphereMesh);
 
-    spheres.push({ body: sphereBody, mesh: sphereMesh });
+  spheres.push({ body: sphereBody, mesh: sphereMesh, radius });
   }
+}
+
+// Helper: attempt to add a single sphere at a valid random position
+function addSphereAtValidPosition(): boolean {
+  const radius = currentSpawnRadius();
+  const validPosition = generateValidPosition(radius);
+  if (!validPosition) return false;
+
+  const sphereShape = new CANNON.Sphere(radius);
+  const sphereBody = new CANNON.Body({ mass: massForRadius(radius) });
+  sphereBody.addShape(sphereShape);
+  sphereBody.linearDamping = 0.0;
+  sphereBody.angularDamping = 0.0;
+  sphereBody.position.copy(validPosition);
+  // Initial velocity follows the same slider scaling for consistency
+  {
+    const v = params.velocityMultiplier;
+    sphereBody.velocity.set(
+      (Math.random() - 0.5) * v,
+      Math.random() * (v * 0.5),
+      (Math.random() - 0.5) * v
+    );
+  }
+  world.addBody(sphereBody);
+
+  const sphereGeometry = new THREE.SphereGeometry(radius, 16, 16);
+  const sphereMaterial = new THREE.MeshLambertMaterial({ 
+    color: new THREE.Color().setHSL(Math.random(), 0.7, 0.6) 
+  });
+  const sphereMesh = new THREE.Mesh(sphereGeometry, sphereMaterial);
+  sphereMesh.castShadow = true;
+  scene.add(sphereMesh);
+
+  spheres.push({ body: sphereBody, mesh: sphereMesh, radius });
+  return true;
+}
+
+// Helper: detect if a sphere has escaped the box (through the hole or beyond sides)
+function isEscapedPosition(pos: CANNON.Vec3, radius: number): boolean {
+  const half = boxSize / 2 + radius;
+  const topY = boxOffset + boxSize + radius;
+  return (
+    pos.y > topY ||
+    pos.x > half || pos.x < -half ||
+    pos.z > half || pos.z < -half
+  );
+}
+
+// Current spawn radius from UI (% of box diameter)
+function currentSpawnRadius(): number {
+  const pct = THREE.MathUtils.clamp(params.sphereDiameterPercent, 1, 5);
+  const diameter = (pct / 100) * boxSize;
+  return diameter / 2;
 }
 
 // Lighting
@@ -382,11 +451,49 @@ function animate() {
   // Use adaptive timestep for better performance with many particles
   world.fixedStep(1/60); // Back to 60Hz for better performance
   
-  // Update sphere visual positions from physics
-  spheres.forEach(sphere => {
-    sphere.mesh.position.copy(sphere.body.position as any);
+  // Update spheres; detect escapes and cull far-away ones; then top-up to target
+  let culled = 0;
+  const centerY = boxOffset + boxSize / 2;
+  const remaining: typeof spheres = [];
+  for (const sphere of spheres) {
+    const p = sphere.body.position;
+    sphere.mesh.position.copy(p as any);
     sphere.mesh.quaternion.copy(sphere.body.quaternion as any);
-  });
+
+    // Mark escape once
+  if (isEscapedPosition(p, sphere.radius) && !escapedBodies.has(sphere.body.id)) {
+      escapedBodies.add(sphere.body.id);
+    }
+
+    // Only cull escaped spheres; compute squared distance from box center
+    if (escapedBodies.has(sphere.body.id)) {
+      const dx = p.x;
+      const dy = p.y - centerY;
+      const dz = p.z;
+      const d2 = dx*dx + dy*dy + dz*dz;
+      if (d2 > cullRadius2) {
+        // Remove and dispose
+        world.removeBody(sphere.body);
+        scene.remove(sphere.mesh);
+        sphere.mesh.geometry.dispose();
+        (sphere.mesh.material as THREE.Material).dispose();
+        escapedBodies.delete(sphere.body.id);
+        culled++;
+        continue;
+      }
+    }
+
+    remaining.push(sphere);
+  }
+  spheres = remaining;
+
+  // After culling, try to top up to target count best-effort
+  if (culled > 0) {
+    const deficit = Math.max(0, params.ballCount - spheres.length);
+    for (let i = 0; i < deficit; i++) {
+      if (!addSphereAtValidPosition()) break; // stop early if no room
+    }
+  }
   
   renderer.render(scene, camera);
 }
@@ -405,6 +512,8 @@ const params = {
   ballCount: 5,
   holePercent: 33, // 0..100 for UI, mapped to 0..1 fraction
   wallOpacity: 0.75, // 0..1
+  sphereDiameterPercent: 2, // 1..5 % of box size
+  velocityMultiplier: 10, // 5..50, scales initial velocities for new spheres
   go: () => startSimulation()
 };
 
@@ -416,6 +525,7 @@ function startSimulation() {
   }
   
   // Create new spheres with current ball count
+  escapedBodies.clear();
   createSpheres(params.ballCount);
     
   // Start animation
@@ -437,7 +547,7 @@ pane.addBinding(params, 'ballCount', {
   min: 1,
   max: 2000,
   step: 1,
-  label: 'Ball Count'
+  label: 'Target Spheres'
 });
 
 pane.addBinding(params, 'holePercent', {
@@ -457,6 +567,22 @@ pane.addBinding(params, 'wallOpacity', {
 }).on('change', () => {
   updateWallsOpacity(params.wallOpacity);
 });
+
+pane.addBinding(params, 'sphereDiameterPercent', {
+  min: 1,
+  max: 5,
+  step: 0.1,
+  label: 'Sphere Diameter %',
+});
+
+pane.addBinding(params, 'velocityMultiplier', {
+  min: 5,
+  max: 50,
+  step: 1,
+  label: 'Velocity Multiplier',
+});
+
+// Replacement is now triggered on cull events based on target count.
 
 pane.addButton({
   title: 'GO!',
