@@ -59,33 +59,86 @@ const boxSize = 10;
 const sphereRadius = 0.15;
 const wallThickness = 0.5;
 
-// Create walls (6 sides - complete box)
+// Create walls (5 sides + top rim segments around a central hole)
 const boxOffset = boxSize / 8; // Lift box off ground plane
-const wallData = [
-  // position, size for each wall
-  { pos: [boxSize/2, boxSize/2 + boxOffset, 0], size: [wallThickness, boxSize, boxSize] },     // right
-  { pos: [-boxSize/2, boxSize/2 + boxOffset, 0], size: [wallThickness, boxSize, boxSize] },    // left  
-  { pos: [0, boxSize/2 + boxOffset, boxSize/2], size: [boxSize, boxSize, wallThickness] },     // back
-  { pos: [0, boxSize/2 + boxOffset, -boxSize/2], size: [boxSize, boxSize, wallThickness] },    // front
-  { pos: [0, boxSize + boxOffset, 0], size: [boxSize, wallThickness, boxSize] },              // top
-  { pos: [0, boxOffset, 0], size: [boxSize, wallThickness, boxSize] },                        // bottom
-];
 
-wallData.forEach(wall => {
-  // Physics wall - use the correct dimensions for each wall
-  const wallShape = new CANNON.Box(new CANNON.Vec3(wall.size[0]/2, wall.size[1]/2, wall.size[2]/2));
-  const wallBody = new CANNON.Body({ mass: 0 });
-  wallBody.addShape(wallShape);
-  wallBody.position.set(wall.pos[0], wall.pos[1], wall.pos[2]);
-  world.addBody(wallBody);
+// Track walls so we can rebuild/update
+let walls: { body: CANNON.Body; mesh: THREE.Mesh }[] = [];
 
-  // Visual wall - use the correct dimensions for each wall
-  const wallGeometry = new THREE.BoxGeometry(wall.size[0], wall.size[1], wall.size[2]);
-  const wallMaterial = new THREE.MeshLambertMaterial({ color: 0x444444, transparent: true, opacity: 0.2 });
-  const wallMesh = new THREE.Mesh(wallGeometry, wallMaterial);
-  wallMesh.position.set(wall.pos[0], wall.pos[1], wall.pos[2]);
-  scene.add(wallMesh);
-});
+function clearWalls() {
+  walls.forEach((w) => {
+    world.removeBody(w.body);
+    scene.remove(w.mesh);
+    w.mesh.geometry.dispose();
+    (w.mesh.material as THREE.Material).dispose();
+  });
+  walls = [];
+}
+
+function buildWalls(holeFraction: number, opacity: number) {
+  clearWalls();
+  const clampedHoleFraction = THREE.MathUtils.clamp(holeFraction, 0, 1);
+  const holeSize = clampedHoleFraction * boxSize; // side length of square hole
+  const rim = (boxSize - holeSize) / 2; // width of the rim pieces
+
+  // Base walls (right, left, back, front, bottom)
+  const wallData: { pos: [number, number, number]; size: [number, number, number] }[] = [
+    { pos: [boxSize/2, boxSize/2 + boxOffset, 0], size: [wallThickness, boxSize, boxSize] },     // right
+    { pos: [-boxSize/2, boxSize/2 + boxOffset, 0], size: [wallThickness, boxSize, boxSize] },    // left
+    { pos: [0, boxSize/2 + boxOffset, boxSize/2], size: [boxSize, boxSize, wallThickness] },     // back
+    { pos: [0, boxSize/2 + boxOffset, -boxSize/2], size: [boxSize, boxSize, wallThickness] },    // front
+    { pos: [0, boxOffset, 0], size: [boxSize, wallThickness, boxSize] },                          // bottom
+  ];
+
+  // Top wall: either 4 panels around a hole, or 1 solid slab if hole is zero
+  if (rim > 0) {
+    const yTop = boxSize + boxOffset;
+    if (holeSize > 0) {
+      const zOffset = (holeSize / 2) + (rim / 2);
+      const xOffset = (holeSize / 2) + (rim / 2);
+      // Front and Back center panels (span center width only, thin in Z)
+      wallData.push(
+        { pos: [0, yTop, -zOffset], size: [holeSize, wallThickness, rim] }, // front center panel
+        { pos: [0, yTop, +zOffset], size: [holeSize, wallThickness, rim] }, // back center panel
+        // Left and Right side panels (span full depth, thin in X)
+        { pos: [-xOffset, yTop, 0], size: [rim, wallThickness, boxSize] }, // left side panel
+        { pos: [+xOffset, yTop, 0], size: [rim, wallThickness, boxSize] }, // right side panel
+      );
+    } else {
+      // No hole: solid top
+      wallData.push({ pos: [0, yTop, 0], size: [boxSize, wallThickness, boxSize] });
+    }
+  }
+
+  // Create wall bodies and meshes
+  wallData.forEach((wall) => {
+    const wallShape = new CANNON.Box(new CANNON.Vec3(wall.size[0]/2, wall.size[1]/2, wall.size[2]/2));
+    const wallBody = new CANNON.Body({ mass: 0 });
+    wallBody.addShape(wallShape);
+    wallBody.position.set(wall.pos[0], wall.pos[1], wall.pos[2]);
+    world.addBody(wallBody);
+
+    const wallGeometry = new THREE.BoxGeometry(wall.size[0], wall.size[1], wall.size[2]);
+    const wallMaterial = new THREE.MeshLambertMaterial({
+      color: 0x444444,
+      transparent: true,
+      opacity: opacity,
+    });
+    const wallMesh = new THREE.Mesh(wallGeometry, wallMaterial);
+    wallMesh.position.set(wall.pos[0], wall.pos[1], wall.pos[2]);
+    scene.add(wallMesh);
+    walls.push({ body: wallBody, mesh: wallMesh });
+  });
+}
+
+function updateWallsOpacity(opacity: number) {
+  walls.forEach((w) => {
+    const mat = w.mesh.material as THREE.MeshLambertMaterial;
+    mat.opacity = opacity;
+    mat.transparent = opacity < 1;
+    mat.needsUpdate = true;
+  });
+}
 
 // Spheres
 let spheres: { body: CANNON.Body; mesh: THREE.Mesh }[] = [];
@@ -350,6 +403,8 @@ function renderLoop() {
 // Control parameters
 const params = {
   ballCount: 5,
+  holePercent: 33, // 0..100 for UI, mapped to 0..1 fraction
+  wallOpacity: 0.75, // 0..1
   go: () => startSimulation()
 };
 
@@ -368,6 +423,9 @@ function startSimulation() {
   animate();
 }
 
+// Build initial walls
+buildWalls(params.holePercent / 100, params.wallOpacity);
+
 // Setup Tweakpane controls
 const pane = new Pane({
   title: 'Physics Controls',
@@ -380,6 +438,24 @@ pane.addBinding(params, 'ballCount', {
   max: 2000,
   step: 1,
   label: 'Ball Count'
+});
+
+pane.addBinding(params, 'holePercent', {
+  min: 0,
+  max: 100,
+  step: 1,
+  label: 'Hole %',
+}).on('change', () => {
+  buildWalls(params.holePercent / 100, params.wallOpacity);
+});
+
+pane.addBinding(params, 'wallOpacity', {
+  min: 0,
+  max: 1,
+  step: 0.01,
+  label: 'Wall Opacity',
+}).on('change', () => {
+  updateWallsOpacity(params.wallOpacity);
 });
 
 pane.addButton({
