@@ -514,6 +514,7 @@ const params = {
   wallOpacity: 0.75, // 0..1
   sphereDiameterPercent: 2, // 1..5 % of box size
   velocityMultiplier: 10, // 5..50, scales initial velocities for new spheres
+  gravity: 0, // -50..50, negative is downward gravity
   go: () => startSimulation()
 };
 
@@ -545,7 +546,7 @@ const pane = new Pane({
 
 pane.addBinding(params, 'ballCount', {
   min: 1,
-  max: 2000,
+  max: 4000,
   step: 1,
   label: 'Target Spheres'
 });
@@ -580,6 +581,15 @@ pane.addBinding(params, 'velocityMultiplier', {
   max: 50,
   step: 1,
   label: 'Velocity Multiplier',
+});
+
+pane.addBinding(params, 'gravity', {
+  min: -50,
+  max: 50,
+  step: 1,
+  label: 'Gravity',
+}).on('change', () => {
+  world.gravity.set(0, params.gravity, 0);
 });
 
 // Replacement is now triggered on cull events based on target count.
